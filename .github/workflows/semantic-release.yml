@@ -1,10 +1,11 @@
 name: Semantic Release
 
 # Owns *everything* that happens on a push to main:
-#   - `release` job: runs python-semantic-release. If the merge commit is
-#     release-worthy (feat/fix/perf/breaking), PSR bumps `pyproject.toml`
-#     + `CHANGELOG.md` + `server.json` + `npm/package.json`, commits, and
-#     pushes a `vX.Y.Z` tag.
+#   - `release` job: runs python-semantic-release. If the commits since the
+#     last tag are release-worthy (feat/fix/perf/breaking), PSR tags the
+#     current main commit `vX.Y.Z` and pushes only the tag. It does not
+#     commit or push to main (commit/changelog are off). The package version
+#     comes from the tag (hatch-vcs).
 #   - `docker` job: builds the image *once* per push and pushes:
 #         - always: `:edge`, `:sha-<short>`
 #         - if released: also `:X.Y.Z`, `:X.Y`, `:X`, `:latest`
@@ -41,9 +42,10 @@ name: Semantic Release
 #   feat!: ...     -> major bump (X.0.0)   (also: any commit with "BREAKING CHANGE:" in the body)
 #   chore/docs/style/refactor/test/ci/build  -> no version bump (still gets :edge)
 #
-# Branch protection note: if `main` is protected, allow the
-# `github-actions[bot]` identity to bypass required PRs/reviews so PSR can
-# push the release commit and tag.
+# Branch protection note: `main` has a ruleset (PR + required checks). The
+# release never pushes to main, only a tag, so github-actions[bot] needs no
+# bypass. (GitHub does not let a personal-account repo add the Actions app
+# as a ruleset bypass actor.)
 
 on:
   push:
@@ -74,7 +76,7 @@ jobs:
     name: Determine next version
     runs-on: ubuntu-latest
     permissions:
-      # PSR pushes the chore(release) commit and the vX.Y.Z tag.
+      # PSR pushes the vX.Y.Z tag (no commit, no branch push).
       contents: write
     outputs:
       released: ${{ steps.psr.outputs.released }}
@@ -94,9 +96,12 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           # build-wheel + publish-pypi + github-release jobs below own wheel
           # build, PyPI publish, and GitHub Release creation; the docker job
-          # owns image build. PSR just bumps + tags + pushes.
+          # owns image build. PSR only computes the version, tags HEAD and
+          # pushes the tag: no version-bump commit, no CHANGELOG.md update.
           build: "false"
           vcs_release: "false"
+          commit: "false"
+          changelog: "false"
           force: ${{ github.event.inputs.force }}
           prerelease: ${{ github.event.inputs.prerelease }}
 
@@ -110,8 +115,8 @@ jobs:
       id-token: write       # OIDC for sigstore-backed attestation
       attestations: write   # actions/attest-build-provenance
     steps:
-      # When PSR cut a release, build from the PSR commit (which has the
-      # bumped pyproject.toml). Otherwise build from the current main HEAD.
+      # When PSR cut a release, build from the release tag (which points at
+      # the main commit). Otherwise build from the current main HEAD.
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.release.outputs.tag || github.sha }}
@@ -119,8 +124,7 @@ jobs:
           persist-credentials: false
 
       # OCI annotations (image.revision in particular) must match the SHA of
-      # the source that was actually built. When we check out a tag, that's
-      # the PSR commit's SHA, not github.sha (which is the merge commit).
+      # the source that was actually built. Resolve it from the checkout.
       - name: Resolve build SHA
         id: build_sha
         run: |
@@ -130,6 +134,21 @@ jobs:
             echo "sha=${full}"
             echo "short=${short}"
           } >> "$GITHUB_OUTPUT"
+
+      # The image builds the wheel without .git, so pass the package version
+      # in: the release version, or a PEP 440 dev version for edge builds.
+      - name: Compute package version
+        id: pkgver
+        env:
+          RELEASED: ${{ needs.release.outputs.released }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          SHORT_SHA: ${{ steps.build_sha.outputs.short }}
+        run: |
+          if [ "$RELEASED" = "true" ]; then
+            echo "version=${RELEASE_VERSION}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0.dev0+g${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Compute version components
         id: ver
@@ -190,6 +209,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.pkgver.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: mode=max
@@ -216,9 +237,11 @@ jobs:
       id-token: write       # OIDC for build-provenance attestation
       attestations: write   # actions/attest-build-provenance
     steps:
+      # Full history and tags: hatch-vcs reads the version from the tag.
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: ${{ needs.release.outputs.tag }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install uv
@@ -229,18 +252,23 @@ jobs:
       - name: Set up Python
         run: uv python install 3.12
 
-      - name: Verify pyproject version matches tag
-        run: |
-          ref="${{ needs.release.outputs.tag }}"
-          expected="${ref#v}"
-          actual=$(uv run python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-          if [ "$expected" != "$actual" ]; then
-            echo "::error::Tag version ($expected) does not match pyproject.toml version ($actual)"
-            exit 1
-          fi
-
       - name: Build
         run: uv build
+
+      # hatch-vcs gives a dev or local version if HEAD is not exactly on the
+      # tag or the tree is dirty. Refuse to publish anything but the tag.
+      - name: Verify built version matches tag
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          expected="${TAG#v}"
+          ls -l dist/
+          for f in "dist/ddb_explorer_mcp-${expected}-py3-none-any.whl" "dist/ddb_explorer_mcp-${expected}.tar.gz"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Expected $f for tag ${TAG}, but it was not built"
+              exit 1
+            fi
+          done
 
       # SLSA-Level-3 provenance for the wheel and sdist. Verifiable via:
       #   gh attestation verify dist/<file> --owner <owner>

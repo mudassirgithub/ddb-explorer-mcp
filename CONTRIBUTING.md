@@ -89,7 +89,13 @@ CI runs both on every PR.
 ## Commit messages (Conventional Commits)
 
 This repo uses [`python-semantic-release`](https://python-semantic-release.readthedocs.io/)
-to automate versioning. **PR titles should follow Conventional Commits** because
+to automate versioning. Releases are tag-only: on each push to `main`, PSR
+reads the commits since the last tag and, if they call for a release, tags the
+`main` commit `vX.Y.Z` and pushes the tag. Nothing is committed back to `main`.
+The package version comes from that tag (hatch-vcs), so never edit a version
+number by hand. Release notes go to GitHub Releases.
+
+**PR titles should follow Conventional Commits** because
 PRs are squash-merged — the PR title becomes the single commit on `main` and
 that commit determines the next version. There is no automated gate; the
 maintainer rewords titles before squash-merging when needed.
