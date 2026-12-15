@@ -28,7 +28,9 @@ import boto3
 from boto3.dynamodb.types import TypeDeserializer
 from botocore.config import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+
+from ddb_explorer_mcp import __version__
 
 REGION = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-2"
 
@@ -111,7 +113,9 @@ ALLOWED_TABLE_PATTERNS: list[str] = (
 MAX_RESPONSE_BYTES = _env_int("DDB_MAX_RESPONSE_BYTES", 0)
 READ_TIMEOUT = _env_int("DDB_READ_TIMEOUT", 10)
 
-mcp = FastMCP("ddb-explorer", host=HTTP_HOST, port=HTTP_PORT)
+# mcp 2.x: host and port go to the HTTP app factory and to uvicorn, not to the
+# constructor. Pass the version, or the server reports an empty one.
+mcp = MCPServer("ddb-explorer", version=__version__)
 
 _boto_config = BotoConfig(read_timeout=READ_TIMEOUT, retries={"max_attempts": 2})
 _resource = boto3.resource("dynamodb", region_name=REGION, config=_boto_config)
@@ -990,19 +994,26 @@ class BearerAuthMiddleware:
 
 
 def _build_http_app(transport: str, token: str | None) -> Any:
-    """Return the ASGI app for an HTTP transport, behind the token check if a token is set."""
-    app = mcp.sse_app() if transport == "sse" else mcp.streamable_http_app()
+    """Return the ASGI app for an HTTP transport, behind the token check if a token is set.
+
+    The host goes to the app factory: for 127.0.0.1, localhost or ::1 the SDK
+    turns on DNS rebinding protection, the same as mcp 1.x did.
+    """
+    if transport == "sse":
+        app = mcp.sse_app(host=HTTP_HOST)
+    else:
+        app = mcp.streamable_http_app(host=HTTP_HOST)
     return BearerAuthMiddleware(app, token) if token else app
 
 
 def _serve_http(transport: str, token: str | None) -> None:  # pragma: no cover
-    """Run the HTTP app with uvicorn, the same way FastMCP.run() does."""
+    """Run the HTTP app with uvicorn, the same way MCPServer.run() does."""
     import uvicorn
 
     uvicorn.run(
         _build_http_app(transport, token),
-        host=mcp.settings.host,
-        port=mcp.settings.port,
+        host=HTTP_HOST,
+        port=HTTP_PORT,
         log_level=mcp.settings.log_level.lower(),
     )
 

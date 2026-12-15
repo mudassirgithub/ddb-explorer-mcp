@@ -16,7 +16,7 @@ Thanks for your interest in contributing!
 
 ## Development setup
 
-Requires Python 3.10+ and [`uv`](https://github.com/astral-sh/uv).
+Requires Python 3.11+ and [`uv`](https://github.com/astral-sh/uv).
 
 ```bash
 git clone https://github.com/mudassirgithub/ddb-explorer-mcp.git
