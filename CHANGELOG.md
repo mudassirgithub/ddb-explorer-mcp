@@ -5,10 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-This file is auto-maintained by
-[`python-semantic-release`](https://python-semantic-release.readthedocs.io/) on
-every release. Add new entries under `[Unreleased]`; PSR will move them under
-the new version on the next release.
+**From v0.2.0 on, release notes are on
+[GitHub Releases](https://github.com/mudassirgithub/ddb-explorer-mcp/releases).**
+Releases are tag-only (the version comes from the git tag), so this file is no
+longer updated. It keeps the history up to v0.1.1.
 
 ## [Unreleased]
 
