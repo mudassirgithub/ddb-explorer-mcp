@@ -2,29 +2,29 @@ name: Publish npm wrapper
 
 # Publishes the thin npm wrapper (npm/package.json) to npmjs.com.
 #
-# Triggered three ways:
+# Triggered two ways:
 #   1. `push: tags: v*.*.*` — when a tag is pushed by a *human* via git-push.
 #      Note: tags pushed by python-semantic-release using GITHUB_TOKEN do NOT
-#      trigger this (GitHub recursion-protection); for automated releases,
-#      `semantic-release.yml` calls this workflow via workflow_call instead.
-#   2. `workflow_dispatch` — manual rerun for a specific tag.
-#   3. `workflow_call` — invoked by `semantic-release.yml`'s publish-npm job.
+#      trigger this (GitHub recursion-protection).
+#   2. `workflow_dispatch` — for automated releases, `semantic-release.yml`'s
+#      publish-npm job starts this workflow with the new tag. Also use it for
+#      a manual rerun of a specific tag.
 #
-# Prerequisites:
-#   1. Create an npm access token (Automation type) for @mudassirgithub scope.
-#   2. Store it as repo secret: NPM_TOKEN
+# Authentication: npm trusted publishing (OIDC). There is no npm token.
+# npm checks the workflow that STARTS the run. This workflow always starts
+# its own run (no workflow_call), so the package needs ONE trusted publisher
+# on npmjs.com (package settings -> Trusted Publisher):
+#     owner: mudassirgithub   repo: ddb-explorer-mcp
+#     workflow: npm-publish.yml   environment: npm   allow: npm publish
+# Trusted publishing needs npm CLI 11.5.1+ and Node 22.14+, a GitHub-hosted
+# runner and `id-token: write`. npm adds a provenance attestation by itself.
+# https://docs.npmjs.com/trusted-publishers
 
 on:
   push:
     tags:
       - "v*.*.*"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Tag to release (e.g. v0.2.0). Must already exist."
-        required: true
-        type: string
-  workflow_call:
     inputs:
       tag:
         description: "Tag to release (e.g. v0.2.0). Must already exist."
@@ -37,6 +37,7 @@ concurrency:
 
 permissions:
   contents: read
+  id-token: write # npm trusted publishing (OIDC)
 
 jobs:
   publish:
@@ -56,8 +57,13 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
+          node-version: 24
           registry-url: https://registry.npmjs.org
+
+      - name: Use npm 11 (trusted publishing needs 11.5.1 or later)
+        run: |
+          npm install -g npm@11
+          npm --version
 
       - name: Sync version from tag
         run: |
@@ -68,7 +74,31 @@ jobs:
       - name: Copy LICENSE from root
         run: cp ../LICENSE ./LICENSE
 
+      # npm falls back to the token in .npmrc without a message when it
+      # cannot get an OIDC token, and the registry then answers E404.
+      - name: Check that the job can get an OIDC token
+        run: |
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::error::No OIDC token: give this job and its caller 'id-token: write'."
+            exit 1
+          fi
+          echo "OIDC token request URL is set."
+          # Print the claims that npm compares with the trusted publisher
+          # (never the token itself), so a mismatch is easy to find.
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=npm:registry.npmjs.org"
+          auth = {"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}
+          token = json.load(urllib.request.urlopen(urllib.request.Request(url, headers=auth)))["value"]
+          body = token.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+          for key in ("repository", "repository_owner", "workflow_ref", "job_workflow_ref",
+                      "environment", "ref", "event_name", "runner_environment"):
+              print(f"{key}: {claims.get(key)}")
+          PY
+
       - name: Publish
-        run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # No NODE_AUTH_TOKEN: npm gets a short-lived token through OIDC.
+        # --loglevel verbose shows the 'oidc' lines: the reason when the
+        # token exchange fails (for example, no matching trusted publisher).
+        run: npm publish --access public --loglevel verbose
