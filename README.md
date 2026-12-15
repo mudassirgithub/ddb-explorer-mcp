@@ -121,6 +121,7 @@ restart — no reinstall needed.
 docker run --rm -p 8765:8765 \
   -e MCP_TRANSPORT=http \
   -e MCP_HOST=0.0.0.0 \
+  -e MCP_AUTH_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" \
   -e AWS_REGION=us-east-2 \
   -e AWS_ACCESS_KEY_ID=... \
   -e AWS_SECRET_ACCESS_KEY=... \
@@ -291,6 +292,7 @@ valid source wins:
 | `MCP_TRANSPORT` | `stdio` | `stdio` \| `http` \| `sse` |
 | `MCP_HOST` | `127.0.0.1` | HTTP bind host (use `0.0.0.0` to expose) |
 | `MCP_PORT` | `8765` | HTTP bind port |
+| `MCP_AUTH_TOKEN` | — | Bearer token for `http` and `sse`. When set, every request needs `Authorization: Bearer <token>`, or it gets `401`. At least 32 characters. Compared in constant time. Ignored by `stdio`. |
 
 ### Safety limits
 
@@ -371,8 +373,27 @@ many remote clients; the server holds the AWS credentials, clients don't.
 ### What the server does NOT provide
 
 - TLS — terminate at a reverse proxy (nginx, Caddy, ALB, CloudFront)
-- Authentication — enforce at the proxy (Basic auth, JWT, mTLS, API Gateway + IAM, OAuth2)
+- User-level authentication — the server checks one shared bearer token
+  (`MCP_AUTH_TOKEN`), not users. For per-user identity, enforce it at the proxy
+  (JWT, mTLS, API Gateway + IAM, OAuth2)
 - Rate limiting — handle at the proxy or a sidecar
+
+### Shared bearer token
+
+Set `MCP_AUTH_TOKEN` to make the server refuse every HTTP request that does not
+carry `Authorization: Bearer <token>`. Use it whenever something other than
+you can reach the port, including a server on `127.0.0.1` that several local
+clients share: without it, any local program can call the tools with the
+server's AWS credentials.
+
+```bash
+export MCP_AUTH_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+MCP_TRANSPORT=http uvx ddb-explorer-mcp
+```
+
+Give clients the same token in the `Authorization` header (see
+[Remote HTTP](#remote-http-any-client)). Keep it out of git and out of URLs;
+the server never logs it.
 
 ### Recommended production shape
 
@@ -423,6 +444,8 @@ Then in another terminal:
 ```bash
 curl -i http://127.0.0.1:8765/mcp
 # Expect HTTP 406 — endpoint is live; MCP needs proper JSON-RPC POST + Accept.
+# With MCP_AUTH_TOKEN set, expect HTTP 401 unless you add:
+#   -H "Authorization: Bearer $MCP_AUTH_TOKEN"
 ```
 
 Connect an MCP client pointing at `http://127.0.0.1:8765/mcp` to actually exercise it.

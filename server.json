@@ -66,6 +66,12 @@
           "is_required": false,
           "is_secret": false,
           "default": "8765"
+        },
+        {
+          "name": "MCP_AUTH_TOKEN",
+          "description": "Bearer token for the HTTP transports. When set, requests without 'Authorization: Bearer <token>' get 401. At least 32 characters.",
+          "is_required": false,
+          "is_secret": true
         }
       ]
     },
@@ -93,6 +99,12 @@
           "description": "Bind host inside the container (0.0.0.0 to expose).",
           "is_required": false,
           "default": "0.0.0.0"
+        },
+        {
+          "name": "MCP_AUTH_TOKEN",
+          "description": "Bearer token for the HTTP transports. When set, requests without 'Authorization: Bearer <token>' get 401. At least 32 characters.",
+          "is_required": false,
+          "is_secret": true
         },
         {
           "name": "AWS_REGION",

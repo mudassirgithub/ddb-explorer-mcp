@@ -1,7 +1,8 @@
 # Hosted HTTP-mode deployment of ddb-explorer-mcp.
 #
-# Start:   docker compose up -d
+# Start:   MCP_AUTH_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" docker compose up -d
 # Connect: MCP client → http://localhost:8765/mcp
+#          with header "Authorization: Bearer <the same token>"
 
 services:
   ddb-explorer:
@@ -12,6 +13,8 @@ services:
       MCP_TRANSPORT: http
       MCP_HOST: "0.0.0.0"
       MCP_PORT: "8765"
+      # Required: the port is published, so every request must carry this token.
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?set MCP_AUTH_TOKEN to a random string of 32+ characters}
       AWS_REGION: us-east-2
       # Provide credentials via env vars or mount ~/.aws instead:
       # AWS_ACCESS_KEY_ID: "..."

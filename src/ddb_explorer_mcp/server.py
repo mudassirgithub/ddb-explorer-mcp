@@ -4,13 +4,16 @@ Exposes list/describe/get/query/scan tools. No write operations are registered.
 Supports stdio (default), streamable-HTTP, and SSE transports via MCP_TRANSPORT.
 
 AWS credentials come from the standard boto3 chain (env vars, profile, IMDS).
-HTTP mode has no built-in auth — put a reverse proxy in front of it.
+HTTP mode checks a bearer token when MCP_AUTH_TOKEN is set; without it there is
+no auth, so put a reverse proxy in front of it.
 """
 
 from __future__ import annotations
 
 import decimal
 import fnmatch
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -79,6 +82,10 @@ def _env_int(name: str, default: int) -> int:
 TRANSPORT = os.environ.get("MCP_TRANSPORT", "stdio").strip().lower()
 HTTP_HOST = os.environ.get("MCP_HOST", "127.0.0.1")
 HTTP_PORT = _env_int("MCP_PORT", 8765)
+
+# Shared secret for the HTTP transports. Clients send it as
+# "Authorization: Bearer <token>". Unset means no auth (stdio ignores it).
+MIN_AUTH_TOKEN_LENGTH = 32
 
 SAMPLE_MAX_N = _env_int("DDB_SAMPLE_MAX_N", 20)
 QUERY_DEFAULT_LIMIT = _env_int("DDB_QUERY_DEFAULT_LIMIT", 50)
@@ -892,10 +899,12 @@ def _check_credential_security() -> None:
     # Warn about HTTP mode without auth and TLS
     transport = os.environ.get("MCP_TRANSPORT", "stdio").lower()
     if transport in ("http", "streamable-http", "sse"):
-        warnings_list.append(
-            f"Running in {transport.upper()} mode without built-in authentication. "
-            "CRITICAL: Use a reverse proxy with authentication in production!"
-        )
+        if not os.environ.get("MCP_AUTH_TOKEN", "").strip():
+            warnings_list.append(
+                f"Running in {transport.upper()} mode without built-in authentication. "
+                "Set MCP_AUTH_TOKEN to require a bearer token, or use a reverse proxy "
+                "with authentication. CRITICAL in production!"
+            )
 
         # Check if TLS is configured
         if not os.environ.get("DDB_TLS_CERT") and not os.environ.get("DDB_REQUIRE_TLS"):
@@ -910,6 +919,94 @@ def _check_credential_security() -> None:
         print(f"[ddb-explorer] WARNING: {warning}", file=sys.stderr, flush=True)
 
 
+def _load_auth_token() -> str | None:
+    """Read the HTTP bearer token from MCP_AUTH_TOKEN.
+
+    Returns None when the variable is unset or blank. Stops the server when
+    the token is shorter than MIN_AUTH_TOKEN_LENGTH. The value never goes
+    into a message or a log.
+    """
+    token = os.environ.get("MCP_AUTH_TOKEN", "").strip()
+    if not token:
+        return None
+    if len(token) < MIN_AUTH_TOKEN_LENGTH:
+        raise SystemExit(
+            f"[ddb-explorer] MCP_AUTH_TOKEN is too short: use at least "
+            f"{MIN_AUTH_TOKEN_LENGTH} characters, for example the output of "
+            f"`python -c 'import secrets; print(secrets.token_urlsafe(32))'`."
+        )
+    return token
+
+
+class BearerAuthMiddleware:
+    """ASGI middleware that lets a request through only with the right bearer token.
+
+    HTTP requests without "Authorization: Bearer <token>" get 401. WebSocket
+    connections without it are closed. Lifespan events pass through, so the
+    MCP session manager still starts and stops. Both sides are hashed to
+    fixed-length digests and compared with hmac.compare_digest, so the
+    compare time does not depend on the token's content or length.
+    """
+
+    _BODY = b'{"error":"unauthorized"}'
+
+    def __init__(self, app: Any, token: str) -> None:
+        if not token:
+            raise ValueError("BearerAuthMiddleware needs a non-empty token")
+        self.app = app
+        self._expected = hashlib.sha256(token.encode("utf-8")).digest()
+
+    def _authorized(self, scope: dict) -> bool:
+        presented = b""
+        for name, value in scope.get("headers") or []:
+            if name.lower() == b"authorization":
+                scheme, _, credentials = value.partition(b" ")
+                if scheme.lower() == b"bearer":
+                    presented = credentials.strip()
+                break
+        digest = hashlib.sha256(presented).digest()
+        # Always run the compare, also for a missing or empty token.
+        return hmac.compare_digest(digest, self._expected) and bool(presented)
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] == "lifespan" or self._authorized(scope):
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(self._BODY)).encode()),
+                    (b"www-authenticate", b'Bearer realm="ddb-explorer"'),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": self._BODY})
+
+
+def _build_http_app(transport: str, token: str | None) -> Any:
+    """Return the ASGI app for an HTTP transport, behind the token check if a token is set."""
+    app = mcp.sse_app() if transport == "sse" else mcp.streamable_http_app()
+    return BearerAuthMiddleware(app, token) if token else app
+
+
+def _serve_http(transport: str, token: str | None) -> None:  # pragma: no cover
+    """Run the HTTP app with uvicorn, the same way FastMCP.run() does."""
+    import uvicorn
+
+    uvicorn.run(
+        _build_http_app(transport, token),
+        host=mcp.settings.host,
+        port=mcp.settings.port,
+        log_level=mcp.settings.log_level.lower(),
+    )
+
+
 def main() -> None:
     """Entry point. Dispatches to the transport selected by MCP_TRANSPORT."""
     # Security check on startup
@@ -918,27 +1015,17 @@ def main() -> None:
     if TRANSPORT == "stdio":
         mcp.run()
         return
-    if TRANSPORT in ("http", "streamable-http"):
-        import sys
-
+    if TRANSPORT in ("http", "streamable-http", "sse"):
+        token = _load_auth_token()
+        name, path = ("sse", "/sse") if TRANSPORT == "sse" else ("streamable-http", "/mcp")
         print(
-            f"[ddb-explorer] streamable-http listening on "
-            f"http://{HTTP_HOST}:{HTTP_PORT}/mcp  (region={REGION})",
+            f"[ddb-explorer] {name} listening on "
+            f"http://{HTTP_HOST}:{HTTP_PORT}{path}  (region={REGION}, "
+            f"auth={'bearer' if token else 'off'})",
             file=sys.stderr,
             flush=True,
         )
-        mcp.run(transport="streamable-http")
-        return
-    if TRANSPORT == "sse":
-        import sys
-
-        print(
-            f"[ddb-explorer] sse listening on "
-            f"http://{HTTP_HOST}:{HTTP_PORT}/sse  (region={REGION})",
-            file=sys.stderr,
-            flush=True,
-        )
-        mcp.run(transport="sse")
+        _serve_http(name, token)
         return
     raise SystemExit(
         f"[ddb-explorer] Unknown MCP_TRANSPORT={TRANSPORT!r}. "
