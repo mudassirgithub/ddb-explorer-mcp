@@ -2,23 +2,22 @@ name: Publish npm wrapper
 
 # Publishes the thin npm wrapper (npm/package.json) to npmjs.com.
 #
-# Triggered three ways:
+# Triggered two ways:
 #   1. `push: tags: v*.*.*` — when a tag is pushed by a *human* via git-push.
 #      Note: tags pushed by python-semantic-release using GITHUB_TOKEN do NOT
-#      trigger this (GitHub recursion-protection); for automated releases,
-#      `semantic-release.yml` calls this workflow via workflow_call instead.
-#   2. `workflow_dispatch` — manual rerun for a specific tag.
-#   3. `workflow_call` — invoked by `semantic-release.yml`'s publish-npm job.
+#      trigger this (GitHub recursion-protection).
+#   2. `workflow_dispatch` — for automated releases, `semantic-release.yml`'s
+#      publish-npm job starts this workflow with the new tag. Also use it for
+#      a manual rerun of a specific tag.
 #
 # Authentication: npm trusted publishing (OIDC). There is no npm token.
-# npm checks the workflow that STARTS the run, so the package needs two
-# trusted publishers on npmjs.com (package settings -> Trusted publishing):
-#     owner: mudassirgithub   repo: ddb-explorer-mcp   environment: npm
-#     workflow: semantic-release.yml   (automated releases, via workflow_call)
-#     workflow: npm-publish.yml        (tag push and manual reruns)
-# Both must allow `npm publish`. Trusted publishing needs npm CLI 11.5.1+
-# and Node 22.14+, a GitHub-hosted runner and `id-token: write` here and in
-# the calling job. npm adds a provenance attestation by itself.
+# npm checks the workflow that STARTS the run. This workflow always starts
+# its own run (no workflow_call), so the package needs ONE trusted publisher
+# on npmjs.com (package settings -> Trusted Publisher):
+#     owner: mudassirgithub   repo: ddb-explorer-mcp
+#     workflow: npm-publish.yml   environment: npm   allow: npm publish
+# Trusted publishing needs npm CLI 11.5.1+ and Node 22.14+, a GitHub-hosted
+# runner and `id-token: write`. npm adds a provenance attestation by itself.
 # https://docs.npmjs.com/trusted-publishers
 
 on:
@@ -26,12 +25,6 @@ on:
     tags:
       - "v*.*.*"
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Tag to release (e.g. v0.2.0). Must already exist."
-        required: true
-        type: string
-  workflow_call:
     inputs:
       tag:
         description: "Tag to release (e.g. v0.2.0). Must already exist."

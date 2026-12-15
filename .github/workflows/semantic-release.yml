@@ -15,10 +15,11 @@ name: Semantic Release
 #     via Trusted Publishing (OIDC, no token) with PEP 740 attestations.
 #   - `github-release` job: when released, creates the GitHub Release with
 #     auto-generated notes and the dist artifacts attached.
-#   - `publish-npm` job: when released, calls `npm-publish.yml`
-#     (workflow_call) to publish the thin npm wrapper via npm trusted
-#     publishing (OIDC, no token). npm checks the calling workflow, so the
-#     npm trusted publisher must name this file (see npm-publish.yml).
+#   - `publish-npm` job: when released, starts `npm-publish.yml` as its own
+#     run (workflow_dispatch) to publish the thin npm wrapper via npm trusted
+#     publishing (OIDC, no token). npm checks the workflow that starts the
+#     run; a separate run keeps that `npm-publish.yml`, so one npm trusted
+#     publisher covers automated, tag-push and manual publishes.
 #
 # PyPI publish steps are inlined directly here (rather than factored into a
 # reusable workflow) because PyPI's Trusted Publisher matcher does not fully
@@ -351,11 +352,20 @@ jobs:
     if: needs.release.outputs.released == 'true'
     # PSR pushes the tag with GITHUB_TOKEN, which (by GitHub's recursion
     # protection) does NOT fire `npm-publish.yml`'s `on: push: tags:` trigger.
-    # We chain it explicitly via workflow_call so the npm wrapper stays in
-    # lockstep with PyPI + Docker on every automated release.
-    uses: ./.github/workflows/npm-publish.yml
-    with:
-      tag: ${{ needs.release.outputs.tag }}
+    # A workflow_dispatch from GITHUB_TOKEN does start a run, so this job
+    # starts `npm-publish.yml` with the new tag. The npm result shows in that
+    # separate run. It is not workflow_call, because npm trusted publishing
+    # would then check this file and need a second trusted publisher.
+    runs-on: ubuntu-latest
     permissions:
-      contents: read
-      id-token: write # npm trusted publishing (OIDC)
+      actions: write # start the npm-publish.yml run
+    steps:
+      - name: Start the npm publish run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          REF: ${{ github.ref_name }}
+        run: |
+          gh workflow run npm-publish.yml --ref "${REF}" -f tag="${TAG}"
+          echo "Started npm-publish.yml for ${TAG}. See its run in the Actions tab." >> "$GITHUB_STEP_SUMMARY"
