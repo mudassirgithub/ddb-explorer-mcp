@@ -348,7 +348,9 @@ jobs:
 
   publish-npm:
     name: Publish npm wrapper
-    needs: release
+    # After PyPI: the wrapper runs the PyPI release with its own version, so
+    # that release must exist first.
+    needs: [release, publish-pypi]
     if: needs.release.outputs.released == 'true'
     # PSR pushes the tag with GITHUB_TOKEN, which (by GitHub's recursion
     # protection) does NOT fire `npm-publish.yml`'s `on: push: tags:` trigger.
