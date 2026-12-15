@@ -53,7 +53,7 @@ export AWS_PROFILE=default
 - **Source:** `src/ddb_explorer_mcp/server.py` (single-file server)
 - **Transport:** stdio (default) or streamable-HTTP (`MCP_TRANSPORT=http`)
 - **Safety:** Write operations are structurally absent — not disabled, not implemented
-- **Dependencies:** `mcp>=1.9.0`, `boto3>=1.34.0`
+- **Dependencies:** `mcp>=2.3.0,<3` (`MCPServer` API), `boto3>=1.34.0`; Python 3.11+
 
 ## Development
 
