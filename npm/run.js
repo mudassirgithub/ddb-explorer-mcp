@@ -9,11 +9,15 @@
 //
 // Requirements: uv must be installed (https://github.com/astral-sh/uv).
 // If uv is not found, the script prints a helpful message and exits.
+//
+// Each npm release runs the Python release with the same version. Without a
+// version, uvx reuses any older ddb-explorer-mcp in its cache.
 
 "use strict";
 
 const { execFileSync, spawn } = require("child_process");
 const os = require("os");
+const { version } = require("./package.json");
 
 function commandExists(cmd) {
   try {
@@ -30,8 +34,11 @@ function commandExists(cmd) {
 }
 
 function resolveCommand() {
-  if (commandExists("uvx")) return { cmd: "uvx", args: ["ddb-explorer-mcp"] };
-  if (commandExists("uv")) return { cmd: "uv", args: ["tool", "run", "ddb-explorer-mcp"] };
+  // The publish workflow sets package.json "version" from the git tag, which
+  // is also the PyPI version.
+  const tool = ["--from", `ddb-explorer-mcp==${version}`, "ddb-explorer-mcp"];
+  if (commandExists("uvx")) return { cmd: "uvx", args: tool };
+  if (commandExists("uv")) return { cmd: "uv", args: ["tool", "run", ...tool] };
   return null;
 }
 
