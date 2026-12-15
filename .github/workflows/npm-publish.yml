@@ -81,6 +81,18 @@ jobs:
       - name: Copy LICENSE from root
         run: cp ../LICENSE ./LICENSE
 
+      # npm falls back to the token in .npmrc without a message when it
+      # cannot get an OIDC token, and the registry then answers E404.
+      - name: Check that the job can get an OIDC token
+        run: |
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            echo "::error::No OIDC token: give this job and its caller 'id-token: write'."
+            exit 1
+          fi
+          echo "OIDC token request URL is set."
+
       - name: Publish
         # No NODE_AUTH_TOKEN: npm gets a short-lived token through OIDC.
-        run: npm publish --access public
+        # --loglevel verbose shows the 'oidc' lines: the reason when the
+        # token exchange fails (for example, no matching trusted publisher).
+        run: npm publish --access public --loglevel verbose
