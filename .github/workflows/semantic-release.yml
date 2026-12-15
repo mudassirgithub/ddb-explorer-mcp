@@ -16,7 +16,9 @@ name: Semantic Release
 #   - `github-release` job: when released, creates the GitHub Release with
 #     auto-generated notes and the dist artifacts attached.
 #   - `publish-npm` job: when released, calls `npm-publish.yml`
-#     (workflow_call) to publish the thin npm wrapper.
+#     (workflow_call) to publish the thin npm wrapper via npm trusted
+#     publishing (OIDC, no token). npm checks the calling workflow, so the
+#     npm trusted publisher must name this file (see npm-publish.yml).
 #
 # PyPI publish steps are inlined directly here (rather than factored into a
 # reusable workflow) because PyPI's Trusted Publisher matcher does not fully
@@ -356,4 +358,4 @@ jobs:
       tag: ${{ needs.release.outputs.tag }}
     permissions:
       contents: read
-    secrets: inherit
+      id-token: write # npm trusted publishing (OIDC)
