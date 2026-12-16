@@ -201,7 +201,24 @@ def _err(e: Exception) -> dict:
     return {"error": True, "code": code, "message": message}
 
 
-_RCC_KWARGS: dict = {"ReturnConsumedCapacity": "TOTAL"} if SHOW_COST else {}
+# INDEXES (not TOTAL) so the response carries the read/write split and a
+# per-index breakdown; TOTAL only fills the aggregate CapacityUnits, which left
+# read_capacity_units reporting 0.0.
+_RCC_KWARGS: dict = {"ReturnConsumedCapacity": "INDEXES"} if SHOW_COST else {}
+
+
+def _read_units(cc: dict) -> float:
+    """Best-effort read capacity from a ConsumedCapacity block.
+
+    Prefers the top-level ReadCapacityUnits, falls back to the table-level
+    breakdown, then to the aggregate CapacityUnits. Safe for this read-only
+    server where all consumed capacity is read capacity.
+    """
+    rcu = float(cc.get("ReadCapacityUnits", 0))
+    if rcu:
+        return rcu
+    table_cc = cc.get("Table") or {}
+    return float(table_cc.get("ReadCapacityUnits", 0)) or float(cc.get("CapacityUnits", 0))
 
 
 def _consumed_capacity(resp: dict) -> dict | None:
@@ -214,7 +231,7 @@ def _consumed_capacity(resp: dict) -> dict | None:
     return {
         "table": cc.get("TableName"),
         "capacity_units": float(cc.get("CapacityUnits", 0)),
-        "read_capacity_units": float(cc.get("ReadCapacityUnits", 0)),
+        "read_capacity_units": _read_units(cc),
     }
 
 
@@ -667,7 +684,7 @@ def batch_get_item(
                 all_items.extend(resp.get("Responses", {}).get(table_name, []))
                 for cc in resp.get("ConsumedCapacity") or []:
                     total_cu += float(cc.get("CapacityUnits", 0))
-                    total_rcu += float(cc.get("ReadCapacityUnits", 0))
+                    total_rcu += _read_units(cc)
                 req = resp.get("UnprocessedKeys") or {}
                 if req:
                     retries += 1
@@ -858,7 +875,7 @@ def scan(
             scanned_total += resp.get("ScannedCount", 0)
             cc = resp.get("ConsumedCapacity") or {}
             total_cu += float(cc.get("CapacityUnits", 0))
-            total_rcu += float(cc.get("ReadCapacityUnits", 0))
+            total_rcu += _read_units(cc)
             last_key = resp.get("LastEvaluatedKey")
             pages += 1
             if not last_key:
